@@ -1,0 +1,65 @@
+# Zig build
+.zig-cache/
+zig-cache/
+zig-out/
+
+# OS
+.DS_Store
+
+# Nix/Flox
+.flox/
+
+# Local tooling
+*.log
+*.o
+*.dylib
+
+# Test artifacts
+test_stdout
+test_stdout2
+test_output.txt
+
+# Agent/IDE config directories (not project-specific)
+.adal/
+.agent/
+.agents/
+.augment/
+.cline/
+.codebuddy/
+.codex/
+.commandcode/
+.continue/
+.crush/
+.cursor/
+.gemini/
+.goose/
+.iflow/
+.junie/
+.kilocode/
+.kiro/
+.kode/
+.mcpjam/
+.mux/
+.neovate/
+.opencode/
+.openhands/
+.pi/
+.pochi/
+.qoder/
+.qwen/
+.roo/
+.trae/
+.vibe/
+.windsurf/
+.zencoder/
+
+# DuckDB generated catalogs
+*.duckdb
+
+# Python
+__pycache__/
+*.pyc
+
+# build output + scratchpad
+.topos/artifacts/
+.topos/scratch/

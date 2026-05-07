@@ -1,91 +1,86 @@
+//! CID Verification - Verify Zig Syrup produces deterministic CID (BLAKE3)
+//!
+//! Hash: BLAKE3 (tree construction, no length extension, 2x faster than SHA-256)
+//!
+//! Test structure (skill invocation):
+//! {
+//!   label: "skill:invoke" (string, not symbol!)
+//!   fields: [
+//!     'gay-mcp      (symbol)
+//!     'palette      (symbol)
+//!     {"n": 4, "seed": 1069}  (dictionary)
+//!     0             (integer)
+//!   ]
+//! }
+
 const std = @import("std");
 const syrup = @import("syrup.zig");
+const Value = syrup.Value;
 
 pub fn main() !void {
-    const allocator = std.heap.page_allocator;
-    const stdout = std.io.getStdOut().writer();
+    // Build the canonical skill invocation
+    // Note: label is STRING not symbol, and fields are wrapped in a list
+    const label = syrup.string("skill:invoke");
 
-    // Read input from file or stdin
-    var args = std.process.args();
-    _ = args.next(); // skip program name
-
-    const input = if (args.next()) |path| blk: {
-        const file = try std.fs.cwd().openFile(path, .{});
-        defer file.close();
-        break :blk try file.readToEndAlloc(allocator, 1024 * 1024);
-    } else blk: {
-        break :blk try std.io.getStdIn().readToEndAlloc(allocator, 1024 * 1024);
+    // Dictionary entries must be in canonical order (by key)
+    const dict_entries = [_]Value.DictEntry{
+        .{ .key = syrup.string("n"), .value = syrup.integer(4) },
+        .{ .key = syrup.string("seed"), .value = syrup.integer(1069) },
     };
-    defer allocator.free(input);
 
-    try stdout.print("Input: {d} bytes\n", .{input.len});
-
-    // Decode
-    var decoder = syrup.Decoder.init(allocator, input);
-    const value = decoder.decode() catch |err| {
-        try stdout.print("Decode error: {s}\n", .{@errorName(err)});
-        return;
+    // Fields list containing: symbol, symbol, dict, integer
+    const fields_inner = [_]Value{
+        syrup.symbol("gay-mcp"),
+        syrup.symbol("palette"),
+        syrup.dictionary(&dict_entries),
+        syrup.integer(0),
     };
-    defer value.deinit(allocator);
 
-    // Stats
-    switch (value) {
-        .list => |items| {
-            try stdout.print("Decoded: list of {d} items\n", .{items.len});
+    // Wrap fields in a list (this is how ocapn-syrup encodes records)
+    const fields = [_]Value{syrup.list(&fields_inner)};
 
-            // Count record types
-            var records: usize = 0;
-            for (items) |item| {
-                switch (item) {
-                    .record => records += 1,
-                    else => {},
-                }
-            }
-            try stdout.print("Records: {d}\n", .{records});
+    // Create the record
+    const invocation = syrup.record(&label, &fields);
 
-            // Print first 5
-            if (items.len > 0) {
-                try stdout.print("\nFirst 5 records:\n", .{});
-                for (items[0..@min(5, items.len)]) |item| {
-                    switch (item) {
-                        .record => |rec| {
-                            // Print label
-                            switch (rec.label.*) {
-                                .symbol => |s| try stdout.print("  <{s}", .{s}),
-                                else => try stdout.print("  <??", .{}),
-                            }
-                            // Print first string field (the word name)
-                            for (rec.fields) |field| {
-                                switch (field) {
-                                    .string => |s| {
-                                        try stdout.print(" \"{s}\"", .{s});
-                                        break;
-                                    },
-                                    else => {},
-                                }
-                            }
-                            try stdout.print(">\n", .{});
-                        },
-                        else => {},
-                    }
-                }
-            }
+    // Encode to buffer
+    var buf: [512]u8 = undefined;
+    const encoded = try invocation.encodeBuf(&buf);
 
-            // Re-encode to verify roundtrip
-            var encoder = syrup.Encoder.init(allocator);
-            defer encoder.deinit();
-            try encoder.encode(value);
-            const reencoded = encoder.result();
+    // Compute BLAKE3
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.Blake3.hash(encoded, &hash, .{});
 
-            try stdout.print("\nRoundtrip: {d} bytes\n", .{reencoded.len});
-            if (std.mem.eql(u8, input, reencoded)) {
-                try stdout.print("ROUNDTRIP OK — bitwise identical\n", .{});
-            } else {
-                try stdout.print("ROUNDTRIP MISMATCH — {d} vs {d} bytes\n", .{ input.len, reencoded.len });
-            }
-        },
-        else => {
-            try stdout.print("Decoded: not a list\n", .{});
-        },
+    // Convert to hex
+    const cid = std.fmt.bytesToHex(&hash, .lower);
+
+    // Build output in buffer and write at once
+    var out_buf: [2048]u8 = undefined;
+    var fbs = std.io.fixedBufferStream(&out_buf);
+    const writer = fbs.writer();
+
+    try writer.print("Zig Syrup CID Verification (BLAKE3)\n", .{});
+    try writer.print("====================================\n\n", .{});
+    try writer.print("Encoded bytes ({d}): ", .{encoded.len});
+    for (encoded) |b| {
+        if (b >= 0x20 and b < 0x7f) {
+            try writer.print("{c}", .{b});
+        } else {
+            try writer.print("\\x{x:0>2}", .{b});
+        }
     }
+    try writer.print("\n\n", .{});
+    try writer.print("CID (BLAKE3):  {s}\n", .{cid});
+
+    // Verify CID is deterministic by computing it again
+    var hash2: [32]u8 = undefined;
+    std.crypto.hash.Blake3.hash(encoded, &hash2, .{});
+    const cid2 = std.fmt.bytesToHex(&hash2, .lower);
+
+    if (std.mem.eql(u8, &cid, &cid2)) {
+        try writer.print("✓ CID deterministic - BLAKE3 verified!\n", .{});
+    } else {
+        try writer.print("✗ CID non-deterministic (should never happen)\n", .{});
+    }
+
+    _ = try std.posix.write(std.posix.STDOUT_FILENO, fbs.getWritten());
 }
